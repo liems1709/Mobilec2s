@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Margrete UGC → C2S Converter</title>
+  <title>UGC → C2S Converter (v6 & v9)</title>
   <style>
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { margin: 0; padding: 14px; background: #0f172a; color: #e2e8f0; }
@@ -25,8 +25,8 @@
 </head>
 <body>
   <div class="card">
-    <h1>Margrete UGC → C2S</h1>
-    <p class="sub">Xuất đúng format mẫu (VERSION 1.00.00, 3 số thập phân BPM, đủ T_REC & T_JUDGE).</p>
+    <h1>UGC → C2S (v6 & v9)</h1>
+    <p class="sub">Tự nhận diện cả @VER 6 (t04) lẫn @VERSION 9 (t004). Xuất đúng format C2S mẫu.</p>
 
     <input type="file" id="fileInput" />
     <textarea id="pasteInput" placeholder="Hoặc dán trực tiếp nội dung file .ugc vào đây..."></textarea>
@@ -62,9 +62,18 @@
       return Number(n).toFixed(3);
     }
 
+    // Tự giải mã cả 2 kiểu: v6 (lane 1 ký tự + width 1 ký tự) và v9 (lane 1 ký tự + '0' + width 1 ký tự)
+    function parseLaneWidth(rest, isV9) {
+      if (isV9 && rest.length >= 3) {
+        return { lane: b36(rest[0]), width: b36(rest[2]) };
+      }
+      return { lane: b36(rest[0]), width: b36(rest[1]) };
+    }
+
     function parseMargreteUGC(text) {
       const targetRes = 384;
       let srcRes = 480;
+      let isV9 = false;
       const meta = { creator: 'Margrete', diff: '3', level: '0.0' };
       const bpms = [];
       const mets = [];
@@ -89,24 +98,16 @@
         if (line.startsWith('@')) {
           const p = line.split('\t');
           const key = p[0];
-          if (key === '@DESIGN' && p[1]) meta.creator = p[1].replace(/\s+/g, '_');
+          if ((key === '@VERSION' || key === '@VER') && parseInt(p[1], 10) >= 9) isV9 = true;
+          else if (key === '@DESIGN' && p[1]) meta.creator = p[1].replace(/\s+/g, '_');
           else if (key === '@DIFF' && p[1]) meta.diff = String(parseInt(p[1], 10) || 3);
           else if (key === '@CONST' && p[1]) meta.level = parseFloat(p[1]).toFixed(1);
           else if (key === '@TICKS' && p[1]) srcRes = parseInt(p[1], 10) || 480;
           else if (key === '@BEAT' && p.length >= 4) {
-            mets.push({
-              bar: parseInt(p[1], 10) || 0,
-              tick: 0,
-              num: parseInt(p[2], 10) || 4,
-              den: parseInt(p[3], 10) || 4
-            });
+            mets.push({ bar: parseInt(p[1], 10) || 0, tick: 0, num: parseInt(p[2], 10) || 4, den: parseInt(p[3], 10) || 4 });
           } else if (key === '@BPM' && p.length >= 3) {
             const bt = p[1].split("'");
-            bpms.push({
-              bar: parseInt(bt[0], 10) || 0,
-              tick: scaleTick(parseInt(bt[1], 10) || 0),
-              bpm: parseFloat(p[2]) || 120
-            });
+            bpms.push({ bar: parseInt(bt[0], 10) || 0, tick: scaleTick(parseInt(bt[1], 10) || 0), bpm: parseFloat(p[2]) || 120 });
           } else if (key === '@MAINBPM' && bpms.length === 0 && p[1]) {
             bpms.push({ bar: 0, tick: 0, bpm: parseFloat(p[1]) || 120 });
           }
@@ -120,19 +121,21 @@
         const tick = scaleTick(parseInt(m[2], 10));
         const code = m[3];
         const kind = code[0];
+        const rest = code.slice(1);
 
-        if ((kind === 't' || kind === 'x') && code.length >= 3) {
-          // Chuyển cả TAP (t) và ExTap (x) thành TAP để khớp chuẩn mẫu
-          notes.push({ type: 'TAP', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: [] });
-        } else if (kind === 'f' && code.length >= 3) {
-          // Đúng mẫu: FLK bar tick lane width (không có chữ L)
-          notes.push({ type: 'FLK', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: [] });
-        } else if (kind === 'a' && code.length >= 3) {
-          // Đúng mẫu: AIR bar tick lane width 0
-          notes.push({ type: 'AIR', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: [0] });
-        } else if (kind === 'h' && code.length >= 3) {
-          const lane = b36(code[1]);
-          const width = b36(code[2]);
+        if (kind === 'c') continue; // Bỏ qua click/metronome
+
+        if ((kind === 't' || kind === 'x') && rest.length >= 2) {
+          const { lane, width } = parseLaneWidth(rest, isV9);
+          notes.push({ type: 'TAP', bar, tick, lane, width, extra: [] });
+        } else if (kind === 'f' && rest.length >= 2) {
+          const { lane, width } = parseLaneWidth(rest, isV9);
+          notes.push({ type: 'FLK', bar, tick, lane, width, extra: [] });
+        } else if (kind === 'a' && rest.length >= 2) {
+          const { lane, width } = parseLaneWidth(rest, isV9);
+          notes.push({ type: 'AIR', bar, tick, lane, width, extra: [0] });
+        } else if (kind === 'h' && rest.length >= 2) {
+          const { lane, width } = parseLaneWidth(rest, isV9);
           let len = 0;
           if (i + 1 < lines.length) {
             const sm = lines[i + 1].trim().match(/^#(\d+)>s$/);
@@ -142,15 +145,15 @@
             }
           }
           notes.push({ type: 'HLD', bar, tick, lane, width, extra: [len] });
-        } else if (kind === 's' && code.length >= 3) {
-          let curLane = b36(code[1]);
-          let curWidth = b36(code[2]);
+        } else if (kind === 's' && rest.length >= 2) {
+          let { lane: curLane, width: curWidth } = parseLaneWidth(rest, isV9);
           const segs = [];
           while (i + 1 < lines.length) {
             const nxt = lines[i + 1].trim();
-            const sm = nxt.match(/^#(\d+)>([sc])([0-9A-Za-z])([0-9A-Za-z])$/);
+            const sm = nxt.match(/^#(\d+)>([sc])([0-9A-Za-z]+)$/);
             if (!sm) break;
-            segs.push({ len: scaleTick(parseInt(sm[1], 10)), endLane: b36(sm[3]), endWidth: b36(sm[4]) });
+            const lw = parseLaneWidth(sm[3], isV9);
+            segs.push({ len: scaleTick(parseInt(sm[1], 10)), endLane: lw.lane, endWidth: lw.width });
             i++;
           }
           if (segs.length > 0) {
@@ -158,7 +161,6 @@
             let curPos = { bar, tick };
             for (const seg of segs) {
               const segLen = Math.max(0, seg.len - prevLen);
-              // Đúng mẫu: SLD bar tick lane width len endLane endWidth 0
               notes.push({
                 type: 'SLD',
                 bar: curPos.bar,
@@ -229,7 +231,7 @@
       out.push(`T_JUDGE_FLK\t${counts.FLK}`);
       out.push('');
 
-      return { text: out.join('\n'), total, counts, skipped };
+      return { text: out.join('\n'), total, counts, isV9 };
     }
 
     function runConvert(rawText, name) {
@@ -240,7 +242,7 @@
       downloadBtn.disabled = false;
       copyBtn.disabled = false;
       statusEl.className = 'log ok';
-      statusEl.textContent = `Xong! ${res.total} note (TAP:${res.counts.TAP}, HLD:${res.counts.HLD}, SLD:${res.counts.SLD}, AIR:${res.counts.AIR}, FLK:${res.counts.FLK})`;
+      statusEl.textContent = `Xong (${res.isV9 ? 'v9' : 'v6'})! ${res.total} note (TAP:${res.counts.TAP}, HLD:${res.counts.HLD}, SLD:${res.counts.SLD}, AIR:${res.counts.AIR}, FLK:${res.counts.FLK})`;
     }
 
     convertBtn.addEventListener('click', () => {
