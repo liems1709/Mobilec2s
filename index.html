@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Margrete UGC → C2S Converter</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 14px; background: #0f172a; color: #e2e8f0; }
+    .card { max-width: 720px; margin: 0 auto; background: #1e293b; border-radius: 14px; padding: 16px; border: 1px solid #334155; }
+    h1 { font-size: 1.2rem; margin: 0 0 6px; color: #38bdf8; }
+    p.sub { margin: 0 0 14px; font-size: 0.85rem; color: #94a3b8; }
+    input[type="file"] { width: 100%; padding: 10px; background: #0f172a; color: #e2e8f0; border: 1px dashed #64748b; border-radius: 10px; }
+    textarea { width: 100%; height: 110px; margin-top: 10px; padding: 10px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; font-size: 0.8rem; font-family: ui-monospace, monospace; }
+    .btn { display: inline-block; width: 100%; text-align: center; padding: 12px; border-radius: 10px; border: none; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-top: 8px; }
+    .btn-primary { background: #0284c7; color: #fff; }
+    .btn-success { background: #16a34a; color: #fff; }
+    .btn-warn { background: #d97706; color: #fff; }
+    .btn:disabled { background: #475569; cursor: not-allowed; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    pre { background: #0f172a; padding: 10px; border-radius: 10px; overflow-x: auto; max-height: 260px; font-size: 0.78rem; line-height: 1.35; border: 1px solid #334155; white-space: pre; }
+    .log { font-size: 0.85rem; margin-top: 10px; color: #fbbf24; }
+    .ok { color: #4ade80; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Margrete UGC → C2S</h1>
+    <p class="sub">Hỗ trợ định dạng @VER 6 (#measure'tick:code). Chạy offline trên Safari/Chrome iOS.</p>
+
+    <input type="file" id="fileInput" />
+    <textarea id="pasteInput" placeholder="Hoặc dán trực tiếp nội dung file .ugc vào đây..."></textarea>
+
+    <button class="btn btn-primary" id="convertBtn">Chuyển đổi sang .c2s</button>
+    <div class="row">
+      <button class="btn btn-success" id="downloadBtn" disabled>Tải về .c2s</button>
+      <button class="btn btn-warn" id="copyBtn" disabled>Copy kết quả</button>
+    </div>
+
+    <div id="status" class="log"></div>
+    <pre id="preview">Chọn file .ugc hoặc dán nội dung vào ô trên rồi bấm Chuyển đổi.</pre>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const pasteInput = document.getElementById('pasteInput');
+    const convertBtn = document.getElementById('convertBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const copyBtn = document.getElementById('copyBtn');
+    const statusEl = document.getElementById('status');
+    const previewEl = document.getElementById('preview');
+
+    let outputText = '';
+    let outputName = 'chart.c2s';
+
+    function b36(ch) {
+      const n = parseInt(ch, 36);
+      return Number.isNaN(n) ? 0 : n;
+    }
+
+    function fmt6(n) {
+      return Number(n).toFixed(6);
+    }
+
+    function parseMargreteUGC(text) {
+      const targetRes = 384; // Chuẩn C2S
+      let srcRes = 480;
+      const meta = { title: '', artist: '', creator: 'Margrete', diff: '0', level: '0.0' };
+      const bpms = [];
+      const mets = [];
+      const notes = [];
+      let skipped = 0;
+
+      const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+      const scaleTick = (t) => Math.round((t / srcRes) * targetRes);
+
+      function addTickOffset(bar, tick, delta) {
+        const beatTick = targetRes * 4;
+        let total = bar * beatTick + tick + delta;
+        const nb = Math.floor(total / beatTick);
+        const nt = total - nb * beatTick;
+        return { bar: nb, tick: nt };
+      }
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line || line.startsWith("'")) continue;
+
+        // Metadata
+        if (line.startsWith('@')) {
+          const p = line.split('\t');
+          const key = p[0];
+          if (key === '@TITLE') meta.title = p[1] || '';
+          else if (key === '@ARTIST') meta.artist = p[1] || '';
+          else if (key === '@DESIGN') meta.creator = p[1] || 'Margrete';
+          else if (key === '@DIFF') meta.diff = p[1] || '0';
+          else if (key === '@CONST' && p[1]) meta.level = parseFloat(p[1]).toFixed(1);
+          else if (key === '@TICKS' && p[1]) srcRes = parseInt(p[1], 10) || 480;
+          else if (key === '@BEAT' && p.length >= 4) {
+            mets.push({ bar: parseInt(p[1], 10) || 0, tick: 0, num: parseInt(p[2], 10) || 4, den: parseInt(p[3], 10) || 4 });
+          } else if (key === '@BPM' && p.length >= 3) {
+            const bt = p[1].split("'");
+            bpms.push({ bar: parseInt(bt[0], 10) || 0, tick: scaleTick(parseInt(bt[1], 10) || 0), bpm: parseFloat(p[2]) || 120 });
+          } else if (key === '@MAINBPM' && bpms.length === 0 && p[1]) {
+            bpms.push({ bar: 0, tick: 0, bpm: parseFloat(p[1]) || 120 });
+          }
+          continue;
+        }
+
+        // Note line: #bar'tick:code
+        const m = line.match(/^#(\d+)'(\d+):(.+)$/);
+        if (!m) continue;
+
+        const bar = parseInt(m[1], 10);
+        const tick = scaleTick(parseInt(m[2], 10));
+        const code = m[3];
+        const kind = code[0];
+
+        if (kind === 't' && code.length >= 3) {
+          notes.push({ type: 'TAP', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: [] });
+        } else if (kind === 'x' && code.length >= 3) {
+          notes.push({ type: 'CHR', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: ['UP'] });
+        } else if (kind === 'f' && code.length >= 3) {
+          notes.push({ type: 'FLK', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: ['L'] });
+        } else if (kind === 'a' && code.length >= 3) {
+          const dir = code.slice(3, 5) || 'UC';
+          const airMap = { UC: 'IR', UL: 'IL', UR: 'IR', DC: 'DR', DL: 'DL', DR: 'DR' };
+          notes.push({ type: 'AIR', bar, tick, lane: b36(code[1]), width: b36(code[2]), extra: [airMap[dir] || 'IR'] });
+        } else if (kind === 'h' && code.length >= 3) {
+          const lane = b36(code[1]);
+          const width = b36(code[2]);
+          let len = 0;
+          if (i + 1 < lines.length) {
+            const sm = lines[i + 1].trim().match(/^#(\d+)>s$/);
+            if (sm) {
+              len = scaleTick(parseInt(sm[1], 10));
+              i++;
+            }
+          }
+          notes.push({ type: 'HLD', bar, tick, lane, width, extra: [len] });
+        } else if (kind === 's' && code.length >= 3) {
+          const startLane = b36(code[1]);
+          const startWidth = b36(code[2]);
+          let curLane = startLane;
+          let curWidth = startWidth;
+          let segs = [];
+          while (i + 1 < lines.length) {
+            const nxt = lines[i + 1].trim();
+            const sm = nxt.match(/^#(\d+)>([sc])([0-9A-Za-z])([0-9A-Za-z])$/);
+            if (!sm) break;
+            segs.push({ len: scaleTick(parseInt(sm[1], 10)), endLane: b36(sm[3]), endWidth: b36(sm[4]) });
+            i++;
+          }
+          if (segs.length === 0) {
+            notes.push({ type: 'SLD', bar, tick, lane: curLane, width: curWidth, extra: [0, curLane, curWidth] });
+          } else {
+            let prevLen = 0;
+            let curPos = { bar, tick };
+            for (const seg of segs) {
+              const segLen = Math.max(0, seg.len - prevLen);
+              notes.push({
+                type: 'SLD',
+                bar: curPos.bar,
+                tick: curPos.tick,
+                lane: curLane,
+                width: curWidth,
+                extra: [segLen, seg.endLane, seg.endWidth]
+              });
+              curPos = addTickOffset(curPos.bar, curPos.tick, segLen);
+              curLane = seg.endLane;
+              curWidth = seg.endWidth;
+              prevLen = seg.len;
+            }
+          }
+        } else if (kind === 'S' || kind === 'T') {
+          // Bỏ qua các điểm nối con của Air-Hold / Air-Crush
+          while (i + 1 < lines.length && /^#\d+>[sc]/.test(lines[i + 1].trim())) i++;
+          skipped++;
+        } else {
+          skipped++;
+        }
+      }
+
+      if (bpms.length === 0) bpms.push({ bar: 0, tick: 0, bpm: 120 });
+      if (mets.length === 0) mets.push({ bar: 0, tick: 0, num: 4, den: 4 });
+      notes.sort((a, b) => a.bar - b.bar || a.tick - b.tick);
+
+      const counts = { TAP: 0, CHR: 0, FLK: 0, HLD: 0, SLD: 0, AIR: 0 };
+      for (const n of notes) if (counts[n.type] !== undefined) counts[n.type]++;
+      const total = Object.values(counts).reduce((a, b) => a + b, 0);
+      const defBpm = bpms[0].bpm;
+
+      const out = [
+        `VERSION\t1.13.00\t1.13.00`,
+        `MUSIC\t0`,
+        `SEQUENCEID\t0`,
+        `DIFFICULT\t0${meta.diff}`,
+        `LEVEL\t${meta.level}`,
+        `CREATOR\t${meta.creator}`,
+        `BPM_DEF\t${fmt6(defBpm)}\t${fmt6(defBpm)}\t${fmt6(defBpm)}\t${fmt6(defBpm)}`,
+        `MET_DEF\t${mets[0].num}\t${mets[0].den}`,
+        `RESOLUTION\t${targetRes}`,
+        `CLK_DEF\t${targetRes}`,
+        `COMPATIBLE_CODE\tMA`,
+        ''
+      ];
+
+      for (const m of mets) out.push(`MET\t${m.bar}\t${m.tick}\t${m.num}\t${m.den}`);
+      for (const b of bpms) out.push(`BPM\t${b.bar}\t${b.tick}\t${fmt6(b.bpm)}`);
+      out.push('');
+
+      for (const n of notes) {
+        const base = `${n.type}\t${n.bar}\t${n.tick}\t${n.lane}\t${n.width}`;
+        out.push(n.extra.length ? `${base}\t${n.extra.join('\t')}` : base);
+      }
+
+      out.push('');
+      out.push(`T_REC_TAP\t${counts.TAP}`);
+      out.push(`T_REC_CHR\t${counts.CHR}`);
+      out.push(`T_REC_FLK\t${counts.FLK}`);
+      out.push(`T_REC_HLD\t${counts.HLD}`);
+      out.push(`T_REC_SLD\t${counts.SLD}`);
+      out.push(`T_REC_AIR\t${counts.AIR}`);
+      out.push(`T_REC_ALL\t${total}`);
+      out.push(`T_NUM_OF_NOTES\t${total}`);
+
+      return { text: out.join('\n'), total, counts, skipped };
+    }
+
+    function runConvert(rawText, name) {
+      outputName = name.replace(/\.[^.]+$/, '') + '.c2s';
+      const res = parseMargreteUGC(rawText);
+      outputText = res.text;
+      previewEl.textContent = outputText.slice(0, 6000) + (outputText.length > 6000 ? '\n... (còn nữa)' : '');
+      downloadBtn.disabled = false;
+      copyBtn.disabled = false;
+      statusEl.className = 'log ok';
+      statusEl.textContent = `Xong! ${res.total} note (TAP:${res.counts.TAP}, CHR:${res.counts.CHR}, HLD:${res.counts.HLD}, SLD:${res.counts.SLD}, FLK:${res.counts.FLK}, AIR:${res.counts.AIR})` + (res.skipped ? ` | Bỏ qua ${res.skipped} Air-Hold/Air-Crush` : '');
+    }
+
+    convertBtn.addEventListener('click', () => {
+      const file = fileInput.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => runConvert(String(reader.result || ''), file.name);
+        reader.readAsText(file, 'utf-8');
+      } else if (pasteInput.value.trim()) {
+        runConvert(pasteInput.value, 'chart.ugc');
+      } else {
+        statusEl.className = 'log';
+        statusEl.textContent = 'Hãy chọn file .ugc hoặc dán nội dung vào ô trên.';
+      }
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      if (!outputText) return;
+      const blob = new Blob([outputText], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = outputName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      if (!outputText) return;
+      try {
+        await navigator.clipboard.writeText(outputText);
+        statusEl.className = 'log ok';
+        statusEl.textContent = 'Đã copy toàn bộ nội dung .c2s vào bộ nhớ tạm!';
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = outputText;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        statusEl.className = 'log ok';
+        statusEl.textContent = 'Đã copy toàn bộ nội dung .c2s!';
+      }
+    });
+  </script>
+</body>
+</html>
